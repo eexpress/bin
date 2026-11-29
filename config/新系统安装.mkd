@@ -1,41 +1,9 @@
 # 新系统安装后的设置
 
-###### ➊修改主机名
-
-> 设置 ⇨ 系统 ⇨ 关于 ⇨ 设备名称
->
-> 或者，使用systemd的，可以cli设置主机名。
->
-> `⭕ hostnamectl hostname eexpss-fedora`
->
-> （此主机名与ssh的密钥无关，只和known_hosts警告有关。如果新建ssh密钥，要手动上传到github。）
-
 ###### ➋ 恢复`~/.ssh`目录（必要）
 
 [GitHub 密钥 ](https://github.com/settings/keys) 的 SSH Authentication keys。
 > ssh密钥在bin目录的gitignore文件里面。
-
-###### ➌ 设置国内软件源，避免“软件”卡死。只留一个flatpak源。
-
-```
-# 系统设置DNS，223.5.5.5。
-⭕ ~/bin/alidns.bash
-# 禁用（不删，只是不更新）
-⭕ sudo flatpak remote-modify --disable flathub
-# 直接修改 URL，改成中科大镜像。
-⭕ sudo flatpak remote-modify flathub --url=https://mirror.ustc.edu.cn/flathub
-⭕ flatpak remotes --show-details
-名称    标题    网址                                集合标识 子集 筛选器 优先级 选项   … … 主页                 图标
-flathub Flathub https://mirrors.ustc.edu.cn/flathub -        -    -      1      system … … https://flathub.org/ https://dl.flathub.org/repo/logo.svg
-```
-
-###### ➍ 安装必要软件
-
-> localsend drawing geany
->
-> 安装firefox的Markdown Viewer插件
->
-> karing有rpm包，缺库。有Appimage，无法直接关闭。
 
 ###### ➎ 同步配置
 
@@ -47,18 +15,6 @@ cd; git clone git@github.com:eexpress/bin.git
 ~/bin/config/ln-备份恢复配置文件.pl
 # 切换使用 fish
 chsh -s /usr/bin/fish
-```
-###### ➏ 设置窗口标题栏鼠标动作，就firefox默认没有标题栏，只能使用热键。
-```
-gsettings set org.gnome.desktop.wm.preferences action-middle-click-titlebar 'lower'
-gsettings set org.gnome.desktop.wm.preferences action-right-click-titlebar 'minimize'
-gsettings set org.gnome.desktop.wm.keybindings lower "['F11']"
-gsettings set org.gnome.desktop.wm.keybindings minimize "['F12']"
-```
-
-###### ⓿ 打开 gtk4 对 XA_PRIMARY 主剪贴板的禁用
-```
-⭕ gsettings set org.gnome.desktop.interface gtk-enable-primary-paste true
 ```
 
 ###### ➐ 同步 firefox 账号
@@ -74,25 +30,6 @@ gsettings set org.gnome.desktop.wm.keybindings minimize "['F12']"
 - [Extension List](https://extensions.gnome.org/extension/3088/extension-list/) 
 - [Dash to Panel](https://extensions.gnome.org/extension/1160/dash-to-panel/)  导入配置： `~/bin/config/Dash-to-Panel配置`
 
-##### ➒ GRUB保存最后选项
-> fedora 44 目前适用。
-```
-⭕ g GRUB_SAVEDEFAULT /etc/default/grub
-GRUB_SAVEDEFAULT=true
-⭕ sudo grub2-mkconfig -o /boot/grub2/grub.cfg
-```
-
----
-
-###### 废弃，非必要
-
-```
-~~# 安装 grub 主题。有可能影响到自动升级后，不能刷新出grub新的菜单。~~
-mkdir ~/app; cd !$
-git clone https://github.com/vinceliuice/grub2-themes.git
-cd grub2-themes
-sudo ./install.sh -t vimix -s 4k
-
 # 安装 FiraMono-Regular.ttf 和 Museo500-Regular.otf 字体
 gsettings set org.gnome.desktop.interface monospace-font-name 'Fira Mono 12'
 gsettings set org.gnome.desktop.interface document-font-name 'Museo Medium 12'
@@ -101,42 +38,6 @@ gsettings set org.gnome.desktop.interface titlebar-font 'Museo Bold 11'
 
 # 设置鼠标光标主题
 gsettings set org.gnome.desktop.interface cursor-theme 'Qetzal'
-```
-
-###### 恢复 project 工程
-
-```bash
-#!/bin/bash
-
-mkdir ~/project; cd ~/project
-
-readarray array <<EOM
-    git@github.com:eexpress/at-gui.git
-    git@github.com:eexpress/cairo-timer.git
-    git@github.com:eexpress/clip-qrcode-share
-    git@github.com:eexpress/dotchar.git
-    git@github.com:eexpress/gs-clock.git
-    git@github.com:eexpress/gnome-shell-clip-note.git
-    git@github.com:eexpress/gnome-shell-compare.git
-    git@github.com:eexpress/gnome-shell-countdown-timer.git
-    git@github.com:eexpress/gs-alt-mouse.git
-    git@github.com:eexpress/gs-animate.git
-    git@github.com:eexpress/gs-clip-translator.git
-    git@github.com:eexpress/gs-git.git
-    git@github.com:eexpress/gs-m3u8-play.git
-    git@github.com:eexpress/gs-note.git
-    git@github.com:eexpress/gs-open.git
-    git@github.com:eexpress/gs-qrcode.git
-    git@github.com:eexpress/gs-speed.git
-    git@github.com:eexpress/gs-weather.git
-    git@github.com:eexpress/irda-timer.git
-    git@github.com:eexpress/list-exec.git
-    git@github.com:eexpress/nmn.git
-    git@github.com:eexpress/script-diagram.git
-    git@github.com:eexpress/showit.git
-EOM
-
-for i in "${array[@]}"; do git clone $i; done
 ```
 
 ###### 安装 nvidia 驱动
