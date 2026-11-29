@@ -30,16 +30,6 @@ chsh -s /usr/bin/fish
 - [Extension List](https://extensions.gnome.org/extension/3088/extension-list/) 
 - [Dash to Panel](https://extensions.gnome.org/extension/1160/dash-to-panel/)  导入配置： `~/bin/config/Dash-to-Panel配置`
 
-# 安装 FiraMono-Regular.ttf 和 Museo500-Regular.otf 字体
-gsettings set org.gnome.desktop.interface monospace-font-name 'Fira Mono 12'
-gsettings set org.gnome.desktop.interface document-font-name 'Museo Medium 12'
-gsettings set org.gnome.desktop.interface font-name 'Museo Medium 11'
-gsettings set org.gnome.desktop.interface titlebar-font 'Museo Bold 11'
-
-# 设置鼠标光标主题
-gsettings set org.gnome.desktop.interface cursor-theme 'Qetzal'
-```
-
 ###### 安装 nvidia 驱动
 
 ```
