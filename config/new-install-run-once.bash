@@ -75,3 +75,11 @@ gsettings set org.gnome.desktop.wm.preferences action-right-click-titlebar 'lowe
 gsettings set org.gnome.desktop.wm.keybindings lower "['<Super>Page_Down']"
 # GTK 主选区中键粘贴
 gsettings set org.gnome.desktop.interface gtk-enable-primary-paste true
+
+# ---------- 8. 字体与光标 ----------
+# ~/.local/share/fonts 和 icons 是指向 ~/bin/config 的软链接，才说明字体/图标是按自己方式挂的
+if [ -L "$HOME/.local/share/fonts" ] && [ -L "$HOME/.local/share/icons" ]; then
+	gsettings set org.gnome.desktop.interface monospace-font-name 'Fira Mono 11'
+	gsettings set org.gnome.desktop.interface font-name '霞鹜文楷 Bold 11'
+	gsettings set org.gnome.desktop.interface cursor-themes 'Bibata-Modern-Amber'
+fi
