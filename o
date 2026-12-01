@@ -22,7 +22,5 @@ if(! -e){	# 在当前目录找不到文件
 	}
 	if(! -e $f){die "no found\n"};
 }
-# print "locate:\t"; $f=~s. .\\ .g; say $f;
-# system("xdg-open $f &");
 print "locate:\t"; say $f;
-system("/bin/sh","-c",'xdg-open "$1" &',"sh",$f);	# 传参数，$f就是$1
+fork or exec("xdg-open", $f);	# 逗号表示传参数列表，会自动处理异常字符。
