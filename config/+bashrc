@@ -118,7 +118,7 @@ y() {		#XA_PRIMARY
 # ------- 环境路径设置 -------
 if [ "$(whoami)" != "root" ]; then
 	export PATH=$HOME/bin:$HOME/.local/bin:$PATH
-	export CDPATH=:~:~/bin:~/project:~/.local/share/gnome-shell/extensions/:
+	export CDPATH=:~:~/bin:~/项目:~/.local/share/gnome-shell/extensions/:
 fi
 
 # ------- 提示符颜色 -------
