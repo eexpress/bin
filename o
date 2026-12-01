@@ -26,4 +26,5 @@ if(! -e){	# 在当前目录找不到文件
 	if(! -e $f){die "no found\n"};
 }
 print "locate:\t"; say $f;
-fork or exec("xdg-open", $f);	# 逗号表示传参数列表，会自动处理异常字符。
+# fork or exec("xdg-open", $f);	# 逗号表示传参数列表，会自动处理异常字符。
+fork or exec("gio", "open", $f);
