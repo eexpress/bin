@@ -76,7 +76,8 @@ alias lt='l -oAh -t'		# mtime 修改时间排序
 alias ls='lt -S'							# size 文件大小排序
 alias lsblk='\lsblk -o NAME,SIZE,FSTYPE,LABEL,FSUSE%,MOUNTPOINTS'
 
-[ -x /usr/bin/micro ] && alias e='/usr/bin/micro' || alias e='xdg-open'
+command -v micro >/dev/null 2>&1 && alias e='micro' || alias e='xdg-open'
+command -v bat >/dev/null 2>&1 && alias v='bat' || alias v='cat'
 
 # alias dog='grep -v -E "(^$|^#|^!)"'
 alias dog='awk '\''/^[[:space:]]*#/ {next} /^[[:space:]]*$/ {next} 1'\'''
