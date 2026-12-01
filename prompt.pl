@@ -37,7 +37,8 @@ my $path = "${date}/".$ARGV[0];
 $path =~ s/$ENV{HOME}/~/;
 $path =~ s/~/🏠/;
 # git
-my $stdout = `git status --porcelain 2>/dev/null`;
+# my $stdout = `git status --porcelain 2>/dev/null`;
+my $stdout = `git --no-optional-locks status --porcelain 2>/dev/null`;
 $path .= $stdout ? "/✘" : "/✔" if ($? >> 8 == 0);
 
 my $colored_path = colorize_dir_path($path);
