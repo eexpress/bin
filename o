@@ -1,21 +1,28 @@
 #!/usr/bin/perl
 # 从参数或者鼠标选择(primary剪贴板)，快速打开文件。
 use 5.010;
+# 屏蔽btrfs的快照目录的权限，plocate就不读取这些目录。
+# sudo setfacl -b /home/.snapshots /.snapshots
+# sudo chmod 700 /home/.snapshots /.snapshots
 
 $_=defined $ARGV[0]?$ARGV[0]:`xclip -o`;
 chomp;	# clip可能带回车
+s"/$"";	# 去掉尾部斜杆
 print "input:\t"; say;
+die "null input\n" unless length;
 s.^['"]..g; s.['"]$..g;		# 去掉引号包裹，只能处理一个参数。
 s.^~.$ENV{HOME}.g;	# xdg-open 不认 ~ 符号。
 $f=$_;
 if(! -e){	# 在当前目录找不到文件
 	if(m"/"){$para="--wholename"} else {$para="--basename"};	# 是否带部分路径
-	@_=`locate -n 5 "$para" "$_"`;
+	@_=`locate -l 50 "$para" "$_"`;
 	foreach (@_){
 		chomp;
-		if(! m"/\." && -e) {$f=$_; last};	# 避开隐藏目录
+		if(! m"/\.snapshots" && -e) {$f=$_; last};	# 避开快照目录
 	}
-	if(! -e $f){die "no found"};
+	if(! -e $f){die "no found\n"};
 }
-print "locate:\t"; $f=~'s. .\\ .g'; say $f;
-system("xdg-open $f &");
+# print "locate:\t"; $f=~s. .\\ .g; say $f;
+# system("xdg-open $f &");
+print "locate:\t"; say $f;
+system("/bin/sh","-c",'xdg-open "$1" &',"sh",$f);	# 传参数，$f就是$1
