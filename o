@@ -1,11 +1,12 @@
 #!/usr/bin/perl
 # 从参数或者鼠标选择(primary剪贴板)，快速打开文件。
+# 可以绑定到F12热键。
 use 5.010;
 # 屏蔽btrfs的快照目录的权限，plocate就不读取这些目录。
 # sudo setfacl -b /home/.snapshots /.snapshots
 # sudo chmod 700 /home/.snapshots /.snapshots
 
-$_=defined $ARGV[0]?$ARGV[0]:`xclip -o`;
+$_=defined $ARGV[0]?$ARGV[0]:`wl-paste -p`;
 chomp;
 s.\A\s+..; s.\s+\z..;	# 1. 先掐首尾空白
 s.^['"]..g; s.['"]$..g;	# 2. 再去引号
