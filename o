@@ -17,7 +17,8 @@ die "null input\n" unless length;
 print "input:\t"; say;
 $f=$_;
 if(! -e){	# 在当前目录找不到文件
-	if(s#^(?:\.\.?/)+##){$_="/$_" if length}	# 剥掉行首的./ ../，补一个/给-w当锚点
+	s#^(?:\.\.?/)+##;			# 剥掉行首的 ./ ../
+	s#^#/# if m"/" && !m#^/#;	# 还带子目录就补一个/当锚点，保证第一段路径不动
 	if(m"/"){$para="--wholename"} else {$para="--basename"};	# 是否带部分路径
 	@_=`locate -l 50 "$para" "$_"`;
 	foreach (@_){
