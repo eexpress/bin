@@ -1,0 +1,5 @@
+#!/bin/bash
+: > /tmp/ibus-flush.dict
+gsettings set com.github.libpinyin.ibus-libpinyin.libpinyin import-dictionary ''
+gsettings set com.github.libpinyin.ibus-libpinyin.libpinyin import-dictionary /tmp/ibus-flush.dict
+gsettings set com.github.libpinyin.ibus-libpinyin.libpinyin import-dictionary ''

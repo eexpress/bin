@@ -23,7 +23,7 @@ if(! -e){	# 在当前目录找不到文件
 	@_=`locate -l 50 "$para" "$_"`;
 	foreach (@_){
 		chomp;
-	    if(! m#/(?:\.snapshots|Trash/)# && -e) {$f=$_; last};	# 跳过 btrfs 快照和回收站
+		if(! m#/(?:\.snapshots|\.?Trash)\b# && -e) {$f=$_; last};	# 跳过 btrfs 快照和回收站
 	}
 	if(! -e $f){die "no found\n"};
 }
