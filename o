@@ -21,10 +21,17 @@ if(! -e){	# 在当前目录找不到文件
 	s#^#/# if m"/" && !m#^/#;	# 还带子目录就补一个/当锚点，保证第一段路径不动
 	if(m"/"){$para="--wholename"} else {$para="--basename"};	# 是否带部分路径
 	@_=`locate -l 50 "$para" "$_"`;
+	my @c;
 	foreach (@_){
 		chomp;
-		if(! m#/(?:\.snapshots|\.?Trash)\b# && -e) {$f=$_; last};	# 跳过 btrfs 快照和回收站
+		next if m#/(?:\.snapshots|\.?Trash)\b#;	# 跳过 btrfs 快照和回收站
+		next unless -e;
+		next if -x && !-d;	# gio 打不开可执行文件，直接跳过
+		push @c, $_;
 	}
+	# 目录优先，其次路径更短的
+	@c=sort {(-d $b) <=> (-d $a) or length($a) <=> length($b)} @c;
+	$f=$c[0] if @c;
 	if(! -e $f){die "no found\n"};
 }
 print "locate:\t"; say $f;
