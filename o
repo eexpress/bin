@@ -26,7 +26,7 @@ if(! -e){	# 在当前目录找不到文件
 		chomp;
 		next if m#/(?:\.snapshots|\.?Trash)\b#;	# 跳过 btrfs 快照和回收站
 		next unless -e;		# locate 过期不存在的文件
-		next if -x && !-d;	# gio 打不开可执行文件，直接跳过
+		# next if -x && !-d;	# gio 打不开可执行文件，直接跳过
 		push @c, $_;
 	}
 	# 目录优先，其次路径更短的
