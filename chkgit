@@ -8,5 +8,5 @@ while read -r r; do
         m=$'\e[48;5;22;97m ✓ \e[0m'
     fi
     printf '%s %s\n' "$m" "~${r#"$HOME"}"
-    [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/        /'
+    [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/\t/'
 done
