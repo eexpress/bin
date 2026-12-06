@@ -1,4 +1,6 @@
 #!/bin/bash
+# 扫描家目录下的git仓库，列出状态。
+
 find ~ -mindepth 2 -maxdepth 3 -name .git -printf '%h\n' |
 while read -r r; do
     out=$(git -C "$r" status --porcelain)
