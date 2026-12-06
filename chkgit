@@ -1,18 +1,12 @@
-#!/bin/sh
+#!/bin/bash
 find ~ -mindepth 2 -maxdepth 3 -name .git -printf '%h\n' |
 while read -r r; do
-    if ! git -C "$r" rev-parse --git-dir >/dev/null 2>&1; then
-        printf '\e[33m? \e[0m %s\n' "${r/#$HOME/~}"
-        continue
-    fi
     out=$(git -C "$r" status --porcelain)
-    n=$(printf '%s' "$out" | grep -c .)
-    branch=$(git -C "$r" rev-parse --abbrev-ref HEAD 2>/dev/null)
-    if [ "${n:-0}" -eq 0 ]; then
-        m=$'\e[48;5;22;97m ✓ \e[0m'
-    else
+    if [ -n "$out" ]; then
         m=$'\e[41;97m ✗ \e[0m'
+    else
+        m=$'\e[48;5;22;97m ✓ \e[0m'
     fi
-    printf '%s %-42s %-10s %s\n' "$m" "${r/#$HOME/~}" "$branch" "$n"
-    [ "${n:-0}" -gt 0 ] && printf '%s\n' "$out" | sed 's/^/        /'
+    printf '%s %s\n' "$m" "~${r#"$HOME"}"
+    [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/        /'
 done
