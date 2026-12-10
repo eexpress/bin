@@ -43,9 +43,30 @@ th.diff_header { background:#262626; color:#e0c080; text-align:left; padding:5px
 """
 
 
-def load(path):
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
+def load(spec):
+    """普通路径直接读；像 HEAD~5:file 这种还原文案，走 git show"""
+    if not os.path.exists(spec) and ":" in spec:
+        r = subprocess.run(["git", "show", spec], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit("git show %s 失败:\n%s" % (spec, r.stderr.strip()))
+        return [l.rstrip("\r\n").expandtabs(4) for l in r.stdout.splitlines()]
+    with open(spec, "rb") as fb:
+        if b"\0" in fb.read(8192):
+            raise SystemExit("%s 是二进制文件，不生成 HTML" % spec)
+    with open(spec, "r", encoding="utf-8", errors="replace") as f:
         return [l.rstrip("\r\n").expandtabs(4) for l in f]
+
+
+def head_of(path):
+    """单文件模式：取 HEAD 里该文件的版本（路径按仓库根换算）"""
+    p = subprocess.run(["git", "rev-parse", "--show-prefix"], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit("不在 git 仓库里，单文件模式没法取 HEAD 版本")
+    spec = "HEAD:" + p.stdout.strip() + path
+    r = subprocess.run(["git", "show", spec], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("取不到 %s（多半是尚未提交的新文件）:\n%s" % (spec, r.stderr.strip()))
+    return [l.rstrip("\r\n").expandtabs(4) for l in r.stdout.splitlines()], spec
 
 
 def from_diff_text(text):
@@ -91,11 +112,32 @@ def build(a, b, fa, fb, ctx, dark):
     return doc
 
 
+VERSION = "1.3"
+
+PROG = os.path.basename(sys.argv[0]) or "diff2html.py"
+
+USAGE = """用法:
+  {p} a.js b.js                对比两个文件（任意路径，仓库内外都行）
+  {p} f.txt                    对比 HEAD 版本与当前工作区（单文件模式）
+  {p} HEAD~5:f.txt f.txt       指定旧版本 vs 当前文件
+  git diff | {p}               吃现成 diff 文本
+选项:
+  -n N      上下文行数，默认 5
+  --dark    深色主题
+  -V        版本号    -h 用法
+输出: /tmp/diff.html，自动打开浏览器"""
+
+
 def main():
+    global PROG
     argv, ctx, dark, files = sys.argv[1:], 5, False, []
     i = 0
     while i < len(argv):
-        if argv[i] == "-n" and i + 1 < len(argv):
+        if argv[i] in ("-h", "--help"):
+            raise SystemExit(USAGE.format(p=PROG))
+        elif argv[i] in ("-V", "--version"):
+            raise SystemExit("%s  v%s（支持单文件 / rev:path）" % (PROG, VERSION))
+        elif argv[i] == "-n" and i + 1 < len(argv):
             ctx = int(argv[i + 1]); i += 2
         elif argv[i] == "--dark":
             dark = True; i += 1
@@ -104,10 +146,24 @@ def main():
 
     if len(files) == 2:
         a, b, fa, fb = load(files[0]), load(files[1]), files[0], files[1]
+    elif len(files) == 1:
+        # 只给一个文件：HEAD 版本 vs 当前工作区
+        old, spec = head_of(files[0])
+        a = old; fa = spec
+        if os.path.exists(files[0]):
+            b, fb = load(files[0]), files[0]
+        else:
+            b, fb = [], files[0] + "（已删除）"
     elif not sys.stdin.isatty():
-        a, b, fa, fb = from_diff_text(sys.stdin.read())
+        text = sys.stdin.read()
+        if not text.strip():
+            raise SystemExit(USAGE.format(p=PROG))
+        a, b, fa, fb = from_diff_text(text)
     else:
-        raise SystemExit(__doc__ or "用法: python3 difflib2html.py old new")
+        raise SystemExit(USAGE.format(p=PROG))
+
+    if a == b:
+        raise SystemExit("两边内容完全一样，没有差异")
 
     with open(OUT, "w", encoding="utf-8") as f:
         f.write(build(a, b, fa, fb, ctx, dark))
@@ -117,3 +173,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+#（注：内容由AI生成）

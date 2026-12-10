@@ -3,14 +3,27 @@
 	st = status
 	co = checkout
 
-; difftool  直接调用 meld
-	d= difftool
-	df= diff
-	df1= diff HEAD^
-	df2= diff HEAD^^
-	df3= diff HEAD^^^
+	df = diff
+	df1 = diff HEAD~1
+	df2 = diff HEAD~2
+	df3 = diff HEAD~3
+	df4 = diff HEAD~4
+	df5 = diff HEAD~5
 
 	lg = log -8 --follow --pretty=format:'%Cred%h%Creset %Cgreen(%cr)%Creset %s'
+
+; difftool 直接调用 meld
+	dt = difftool
+; 使用浏览器查看
+	dh = difftool -t html
+
+[diff]
+	tool = meld
+[difftool]
+	prompt = false
+[difftool "html"]
+	cmd = python3 "$HOME/bin/diff2html.py" "$LOCAL" "$REMOTE"
+
 ; ----------------------------------------------
 [color]
 	diff = always 	; 为了git.pl里面过滤代码
@@ -32,8 +45,4 @@
 [core]
 ;     如果取消设置，中文文件名变成\350\256这种
 	quotepath = false
-[diff]
-	tool = meld
-[difftool]
-	prompt = false
 ; ----------------------------------------------
