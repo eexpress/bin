@@ -57,7 +57,7 @@ sudo dnf makecache --refresh
 # ---------- 5. 解码与工具 ----------
 # RPM Fusion 的 GStreamer 解码器，覆盖 H.264/H.265
 sudo dnf install -y --skip-unavailable gstreamer1-plugins-ugly gstreamer1-plugins-bad-free-extras
-sudo dnf install -y --skip-unavailable --allowerasing ffmpeg xclip gnome-tweaks perl-File-Find
+sudo dnf install -y --skip-unavailable --allowerasing ffmpeg gnome-tweaks perl-File-Find micro gnome-extensions-app gitg
 
 # ---------- 6. Flatpak：flathub 走中科大缓存 ----------
 # 没有 flathub 就先加，用官方 .flatpakrepo 定义（GPG 校验照旧）

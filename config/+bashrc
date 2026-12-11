@@ -98,11 +98,11 @@ u(){ \du -sch "$@" 2>/dev/null|sort -rh; }	# 统计目录大小
 # ocr(){ tesseract "$1" /tmp/ocr -l chi_sim 2>/dev/null && cat /tmp/ocr.txt; }
 # fi
 
-# ------- xclip写入文件 -------
+# ------- 剪贴板写入文件 -------
 yy() {		#XA_CLIPBOARD
     f=${*:-y.剪贴板}
 	echo $f
-	xclip -selection clipboard -o > "$f"
+	wl-paste -n > "$f"
 	sed -i 's/\r$//' $f
 }
 
@@ -112,7 +112,7 @@ y() {		#XA_PRIMARY
 	echo -ne "#\t--------▶  " >>"$f"
 	date '+%F %T' | tr -d '\n' >>"$f"
 	echo -e " ◀ --------" >>"$f"
-	xclip -o  | sed '/'$HOSTNAME'/c--------' >>"$f"
+	wl-paste -n -p | sed '/'$HOSTNAME'/c--------' >>"$f"
 	echo -e "\n" >>"$f"
 }
 
