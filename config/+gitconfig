@@ -12,18 +12,28 @@
 
 	lg = log -8 --follow --pretty=format:'%Cred%h%Creset %Cgreen(%cr)%Creset %s'
 
-; difftool 直接调用 meld
+; ----------------------------------------------
+; 默认 difftool
 	dt = difftool
 ; 使用浏览器查看
 	dh = difftool -t html
-
+; 使用 omnidiff
+	do = difftool -t omni
+; 使用 meld
+	dm = difftool -t meld
+; ----------------------------------------------
+# /usr/libexec/git-core/mergetools/ 带的工具不用写参数
 [diff]
-	tool = meld
+	# tool = meld
+	tool = omni
 [difftool]
 	prompt = false
+[difftool "meld"]
+	cmd = meld "$LOCAL" "$REMOTE"
 [difftool "html"]
-	cmd = python3 "$HOME/bin/diff2html.py" "$LOCAL" "$REMOTE"
-
+	cmd = diff2html.py "$LOCAL" "$REMOTE"
+[difftool "omni"]
+	cmd = omnidiff "--headless --layout side-by-side" "$LOCAL" "$REMOTE"
 ; ----------------------------------------------
 [color]
 	diff = always 	; 为了git.pl里面过滤代码
