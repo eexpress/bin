@@ -1,0 +1,6 @@
+#!/bin/bash
+BASE="$HOME/项目/AI"
+LLAMA="$BASE/llama.cpp-1.2.0/build/bin/llama-cli"
+MODEL="$BASE/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf"
+
+"$LLAMA" -m "$MODEL" -i -c 8192 --temp 0.2
