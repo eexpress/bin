@@ -79,8 +79,18 @@ alias lsblk='\lsblk -o NAME,SIZE,FSTYPE,LABEL,FSUSE%,MOUNTPOINTS'
 command -v micro >/dev/null 2>&1 && alias e='micro' || alias e='xdg-open'
 command -v bat >/dev/null 2>&1 && alias v='bat' || alias v='cat'
 command -v diff2html.py >/dev/null 2>&1 && alias dh='diff2html.py'
-command -v $HOME/pi/pi >/dev/null 2>&1 && alias pii='~/pi/pi'
-
+command -v /usr/bin/pi >/dev/null 2>&1 && alias pii='/usr/bin/pi'
+# command -v $HOME/pi/pi >/dev/null 2>&1 && alias pii='~/pi/pi'
+#--------------------------------------
+# freehand 配置使用软链接
+# alias fh-local='ln -sf ~/.freehand/ollama.json ~/.freehand/config.json && freehand'
+# alias fh-sf='ln -sf ~/.freehand/siliconflow.json ~/.freehand/config.json && freehand'
+alias fh-local='freehand --api-base http://127.0.0.1:11434/v1 --model qwen3-8b:latest'
+# 联网使用，需要先 ⭕ export SILICONFLOW_API_KEY="pk-ljxrhn...qznglq"
+alias fh-sf='freehand --api-base https://api.siliconflow.cn/v1 \
+--api-key-env SILICONFLOW_API_KEY --model deepseek-ai/DeepSeek-V3.2'
+alias fh-podman='SHELL=fh.podman.bash freehand'
+# -------------------------------------
 # alias dog='grep -v -E "(^$|^#|^!)"'
 alias dog='awk '\''/^[[:space:]]*#/ {next} /^[[:space:]]*$/ {next} 1'\'''
 # alias ps='\ps -u `id -un` -o pid,command'
