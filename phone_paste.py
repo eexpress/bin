@@ -6,17 +6,20 @@
 原理：
   1. 本机启动一个 HTTP 服务，手机浏览器扫码/打开带一次性 token 的地址；
   2. 手机输入文本，点「粘贴到电脑」；
-  3. 本机把文本写进剪贴板（wl-copy / xclip / xsel 兜底）；
-  4. 本机发送粘贴快捷键（Ctrl+V 等）：
-     - 首选内置 uinput 虚拟键盘（纯 ctypes，无需装 wtype/ydotool，
-       GNOME Wayland 下可用；依赖 /dev/uinput 对当前用户可写）。
-       启动时先自检：可写就什么都不做；不可写就用 sudo 自动打通（加载
-       uinput 模块、写开机自加载配置和 udev 规则、触发 uevent），终端里
-       会要一次密码。修好后 SilentInput 之类用同一节点的程序也跟着恢复；
-     - 再退到 ydotool（需 ydotoold 常驻；wtype 依赖 Mutter 未实现的
+  3. 本机把文本送出，两种通道任选其一（手机页面上单选）：
+     - 中键粘贴（默认）：只写 PRIMARY 选区 + 注入鼠标中键，完全不碰 CLIPBOARD，
+       所以不会污染 Ctrl+V 的内容；代价是鼠标要停在目标输入框上，
+       而且终端/TUI 会拦截中键；
+     - Ctrl+Shift+V：写 CLIPBOARD + 注入 Ctrl+Shift+V，给终端/TUI 用。
+     注入优先级：内置 uinput 虚拟键盘/鼠标（纯 ctypes，无需装 wtype/ydotool，
+        GNOME Wayland 下可用；依赖 /dev/uinput 对当前用户可写）。
+        启动时先自检：可写就什么都不做；不可写就用 sudo 自动打通（加载
+        uinput 模块、写开机自加载配置和 udev 规则、触发 uevent），终端里
+        会要一次密码。修好后 SilentInput 之类用同一节点的程序也跟着恢复；
+     再退到 ydotool（需 ydotoold 常驻；wtype 依赖 Mutter 未实现的
        zwp_virtual_keyboard 协议、xdotool 只影响 XWayland 客户端，均已剔除）；
-     - 全都不行时至少把文本留在剪贴板，并让手机页面提示手动粘贴；
-  5. 可选：发送后自动回车、发送后还原原来的剪贴板。
+     全都不行时至少把文本留在剪贴板/选区，并让手机页面提示手动粘贴；
+  4. 可选：发送后自动回车、发送后还原原来的剪贴板（PRIMARY 通道不还原）。
 
 不依赖任何第三方 Python 包；二维码用 qrencode 在终端直接打印。
 仅监听局域网，不要暴露公网。
@@ -59,6 +62,18 @@ CLIPBOARD_READ_CANDIDATES = [
     ("wl-paste", ["--no-newline"]),
     ("xclip", ["-selection", "clipboard", "-o"]),
     ("xsel", ["--clipboard", "--output"]),
+]
+# PRIMARY 选区写入候选（中键粘贴通道，不碰 Clipboard）
+PRIMARY_WRITE_CANDIDATES = [
+    ("wl-copy", ["--primary"]),
+    ("xclip", ["-selection", "primary"]),
+    ("xsel", ["--primary", "--input"]),
+]
+# PRIMARY 选区读取候选（仅用于判断“是否写进去了”，不还原）
+PRIMARY_READ_CANDIDATES = [
+    ("wl-paste", ["--primary", "--no-newline"]),
+    ("xclip", ["-selection", "primary", "-o"]),
+    ("xsel", ["--primary", "--output"]),
 ]
 
 # ---------------------------------------------------------------------------
@@ -200,19 +215,24 @@ def ensure_uinput(auto_fix: bool = True, quiet: bool = False) -> bool:
         say("  " + line)
     return False
 
-EV_SYN, EV_KEY = 0x00, 0x01
+EV_SYN, EV_KEY, EV_REL = 0x00, 0x01, 0x02
 SYN_REPORT = 0x00
+REL_X, REL_Y = 0x00, 0x01
 
 KEY_LEFTCTRL = 29
 KEY_LEFTSHIFT = 42
 KEY_V = 47
 KEY_ENTER = 28
 
-# 粘贴组合键：combo -> (需要按住的键, 最后点的键)
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
+
+# 粘贴组合键（键注入）：combo -> (需要按住的键, 最后点的键)
 PASTE_COMBOS = {
-    "ctrl-v":       ([KEY_LEFTCTRL], KEY_V),
     "ctrl-shift-v": ([KEY_LEFTCTRL, KEY_LEFTSHIFT], KEY_V),
 }
+# 中键粘贴：写 PRIMARY 选区 + 注入鼠标中键，不触碰 Clipboard
+MIDDLE_COMBO = "primary-middle"
+ALL_COMBOS = [MIDDLE_COMBO, "ctrl-shift-v"]
 
 _libc = ctypes.CDLL("libc.so.6", use_errno=True)
 _libc.ioctl.restype = ctypes.c_int
@@ -226,6 +246,7 @@ def _ioc(direction: int, nr: int, size: int) -> int:
 UI_DEV_SETUP = _ioc(1, 3, 92)      # struct uinput_setup
 UI_SET_EVBIT = _ioc(1, 100, 4)     # int（内核直接取参数值，不是指针）
 UI_SET_KEYBIT = _ioc(1, 101, 4)
+UI_SET_RELBIT = _ioc(1, 102, 4)    # 鼠标相对轴
 UI_DEV_CREATE = _ioc(0, 1, 0)
 UI_DEV_DESTROY = _ioc(0, 2, 0)
 
@@ -338,6 +359,86 @@ class UinputKeyboard:
         return True
 
 
+class UinputMouse:
+    """只用来点一下中键的虚拟鼠标（键盘设备不方便混装 BTN_*）。
+
+    没有指针移动能力（不主动移光标）：中键粘贴是“在光标位置插入选区内容”，
+    所以要求用户先把鼠标停在目标输入框上，我们只负责按下/松开中键。
+    """
+
+    def __init__(self, name: str = b"phone-paste-mouse"):
+        self._name = name
+        self._fd: int | None = None
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def available() -> bool:
+        return uinput_writable()
+
+    def _create(self) -> None:
+        fd = os.open(UINPUT_DEV, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            setup = ctypes.create_string_buffer(
+                struct.pack("HHHH80sI", 0x03, 0x1234, 0x5678, 0x0001,
+                            self._name, 0), 92)
+            _uioctl(fd, UI_DEV_SETUP, setup)
+            _uioctl(fd, UI_SET_EVBIT, EV_KEY)
+            _uioctl(fd, UI_SET_EVBIT, EV_REL)
+            for code in (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE):
+                _uioctl(fd, UI_SET_KEYBIT, code)
+            for axis in (REL_X, REL_Y):
+                _uioctl(fd, UI_SET_RELBIT, axis)
+            _uioctl(fd, UI_DEV_CREATE, None)
+        except OSError:
+            os.close(fd)
+            raise
+        self._fd = fd
+        time.sleep(0.15)  # 等 udev/合成器把新设备接进来
+
+    def _ensure(self) -> bool:
+        if self._fd is not None:
+            return True
+        if not self.available():
+            return False
+        try:
+            self._create()
+            return True
+        except OSError as exc:
+            print(f"[uinput] 创建鼠标设备失败：{exc}", file=sys.stderr)
+            return False
+
+    def close(self) -> None:
+        if self._fd is None:
+            return
+        try:
+            _uioctl(self._fd, UI_DEV_DESTROY, None)
+        except OSError:
+            pass
+        try:
+            os.close(self._fd)
+        except OSError:
+            pass
+        self._fd = None
+
+    def _emit(self, etype: int, code: int, value: int) -> None:
+        os.write(self._fd, struct.pack("llHHi", 0, 0, etype, code, value))
+
+    def click(self, code: int = BTN_MIDDLE, gap: float = 0.03) -> bool:
+        with self._lock:
+            if not self._ensure():
+                return False
+            try:
+                self._emit(EV_KEY, code, 1)
+                self._emit(EV_SYN, SYN_REPORT, 0)
+                time.sleep(gap)
+                self._emit(EV_KEY, code, 0)
+                self._emit(EV_SYN, SYN_REPORT, 0)
+            except OSError:
+                self.close()
+                return False
+        return True
+
+
 # ---------------------------------------------------------------------------
 # 外部工具兜底（没有 /dev/uinput 权限时）
 #
@@ -351,9 +452,6 @@ class UinputKeyboard:
 # ---------------------------------------------------------------------------
 
 EXTERNAL_COMBOS = {
-    "ctrl-v": [
-        ("ydotool", ["key", "29:1", "47:1", "47:0", "29:0"]),
-    ],
     "ctrl-shift-v": [
         ("ydotool", ["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"]),
     ],
@@ -361,6 +459,11 @@ EXTERNAL_COMBOS = {
 
 EXTERNAL_ENTER = [
     ("ydotool", ["key", "28:1", "28:0"]),
+]
+
+# 中键：ydotool click 接收 BTN_* 码（0x112 = BTN_MIDDLE）
+EXTERNAL_MIDDLE = [
+    ("ydotool", ["click", "0x112"]),
 ]
 
 # ---------------------------------------------------------------------------
@@ -395,6 +498,18 @@ def clipboard_read_candidates():
     if has_wayland() and not has_x11():
         return CLIPBOARD_READ_CANDIDATES[:1]
     return CLIPBOARD_READ_CANDIDATES
+
+
+def primary_write_candidates():
+    if has_wayland() and not has_x11():
+        return PRIMARY_WRITE_CANDIDATES[:1]
+    return PRIMARY_WRITE_CANDIDATES
+
+
+def primary_read_candidates():
+    if has_wayland() and not has_x11():
+        return PRIMARY_READ_CANDIDATES[:1]
+    return PRIMARY_READ_CANDIDATES
 
 
 # ---------------------------------------------------------------------------
@@ -446,6 +561,27 @@ def read_clipboard() -> str | None:
     return None
 
 
+def write_primary(text: str) -> bool:
+    data = text.encode("utf-8")
+    for bin_name, args in primary_write_candidates():
+        if _run_tool(bin_name, args, stdin_bytes=data) is not None:
+            print(f"[primary] 已写入选区 {len(text)} 字符 via {bin_name}")
+            return True
+    print("[primary] PRIMARY 选区写入失败", file=sys.stderr)
+    return False
+
+
+def read_primary() -> str | None:
+    for bin_name, args in primary_read_candidates():
+        out = _run_tool(bin_name, args, timeout=0.5, capture=True)
+        if out is not None:
+            try:
+                return out.decode("utf-8", errors="replace")
+            except Exception:
+                return None
+    return None
+
+
 # ---------------------------------------------------------------------------
 # 注入器
 # ---------------------------------------------------------------------------
@@ -453,12 +589,13 @@ def read_clipboard() -> str | None:
 class Injector:
     """优先内置 uinput，其次外部工具。"""
 
-    def __init__(self, keyboard: UinputKeyboard):
+    def __init__(self, keyboard: UinputKeyboard, mouse: UinputMouse | None = None):
         self.kb = keyboard
+        self.mouse = mouse or UinputMouse()
 
     def backend(self) -> str:
         if self.kb.available():
-            return "uinput（内置虚拟键盘，无需安装）"
+            return "uinput（内置虚拟键盘/鼠标，无需安装）"
         for combo in EXTERNAL_COMBOS.values():
             for bin_name, _ in combo:
                 if shutil.which(bin_name):
@@ -483,6 +620,22 @@ class Injector:
             if _run_tool(bin_name, args, timeout=0.6) is not None:
                 return True
         return False
+
+    def middle_click(self) -> bool:
+        """在光标当前位置按下/松开中键（不移动指针）。"""
+        if self.mouse.available() and self.mouse.click(BTN_MIDDLE):
+            print("[paste] 已注入鼠标中键 via uinput")
+            return True
+        for bin_name, args in EXTERNAL_MIDDLE:
+            if _run_tool(bin_name, args, timeout=0.8) is not None:
+                print(f"[paste] 已注入鼠标中键 via {bin_name}")
+                return True
+        print("[paste] 鼠标中键注入失败", file=sys.stderr)
+        return False
+
+    def close(self) -> None:
+        self.kb.close()
+        self.mouse.close()
 
 
 PASTE_LOCK = threading.Lock()
@@ -561,19 +714,20 @@ PAGE = """<!doctype html>
     font-size: 16px; border: 1px solid #8886; border-radius: 12px;
     background: transparent; color: inherit; resize: vertical;
   }
-  .combos { display: flex; gap: 8px; flex-wrap: nowrap; margin-top: 14px; }
-  .combos label { flex: 1 1 0; display: block; min-width: 0; }
-  .combos input { position: absolute; opacity: 0; width: 0; height: 0; }
-  .combos span {
-    display: block; padding: 9px 6px; border: 1px solid #8886;
-    border-radius: 999px; font-size: 13.5px; line-height: 1.2;
-    text-align: center; white-space: nowrap; overflow: hidden;
-    text-overflow: ellipsis; user-select: none; cursor: pointer;
+  .combos { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+  .combos .opt {
+    display: block; padding: 10px 12px; border: 1px solid #8886;
+    border-radius: 14px; cursor: pointer; user-select: none;
   }
-  .combos input:checked + span {
-    background: #3563e9; border-color: #3563e9; color: #fff; font-weight: 600;
+  .combos .opt input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .combos .pill { display: block; font-size: 14px; font-weight: 600; line-height: 1.3; }
+  .combos .desc {
+    display: block; margin-top: 4px; font-size: 12.5px;
+    line-height: 1.45; color: #888a; font-weight: 400;
   }
-  .combos input:focus-visible + span { outline: 2px solid #3563e9; outline-offset: 2px; }
+  .combos .opt:has(input:checked) { border-color: #3563e9; background: #3563e914; }
+  .combos .opt:has(input:checked) .pill { color: #3563e9; }
+  .combos .opt input:focus-visible ~ .pill { outline: 2px solid #3563e9; outline-offset: 2px; }
   .row { display: flex; gap: 12px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
   label { font-size: 14px; display: flex; gap: 8px; align-items: center; }
   button {
@@ -589,11 +743,11 @@ PAGE = """<!doctype html>
 <body>
   <textarea id="text" placeholder="在这里输入要发送的文本…" autofocus></textarea>
   <div class="combos" id="combos">
-    <label><input type="radio" name="combo" value="ctrl-v"><span>Ctrl+V 普通应用</span></label>
-    <label><input type="radio" name="combo" value="ctrl-shift-v"><span>Ctrl+Shift+V 终端</span></label>
+    <label class="opt"><input type="radio" name="combo" value="primary-middle"><span class="pill">Primary: 鼠标中键粘贴</span><span class="desc">终端TUI交互模式，会拦截鼠标中键，此时请改用 Ctrl-Shift-V。</span></label>
+    <label class="opt"><input type="radio" name="combo" value="ctrl-shift-v"><span class="pill">Clipboard: Ctrl-Shift-V</span><span class="desc">终端TUI交互模式。AI工具默认拦截鼠标。</span></label>
   </div>
   <div class="row">
-    <label><input type="checkbox" id="enter" checked> 发送后回车</label>
+    <label><input type="checkbox" id="enter"> 发送后回车</label>
     <label><input type="checkbox" id="clear" checked> 发送后清空</label>
   </div>
   <div class="row">
@@ -615,7 +769,8 @@ PAGE = """<!doctype html>
     el.addEventListener('change', () => localStorage.setItem('pp_combo', el.value));
   });
   if (!document.querySelector('input[name="combo"]:checked') && comboInputs.length) {
-    comboInputs[0].checked = true;
+    const def = [...comboInputs].find((el) => el.value === __COMBO__) || comboInputs[0];
+    def.checked = true;
   }
 
   function currentCombo() {
@@ -725,8 +880,8 @@ class Handler(BaseHTTPRequestHandler):
         text = str(payload.get("text", ""))
         enter_after = bool(payload.get("enter", False))
         combo = str(payload.get("combo") or self.server.combo)
-        if combo not in PASTE_COMBOS:
-            combo = self.server.combo
+        if combo not in ALL_COMBOS:
+            combo = self.server.combo if self.server.combo in ALL_COMBOS else MIDDLE_COMBO
         if not text:
             return self._json(400, {"ok": False, "error": "文本为空"})
         if len(text) > MAX_TEXT_CHARS:
@@ -735,6 +890,23 @@ class Handler(BaseHTTPRequestHandler):
 
         injector = self.server.injector
         with PASTE_LOCK:
+            if combo == MIDDLE_COMBO:
+                # PRIMARY 通道：只写选区，不碰 Clipboard，也不做还原
+                if not write_primary(text):
+                    return self._json(500, {"ok": False,
+                                            "error": "写 PRIMARY 选区失败"})
+                time.sleep(0.15)  # 等选区所有者就位
+                if not injector.middle_click():
+                    return self._json(200, {
+                        "ok": True,
+                        "warning": "文本已写入 PRIMARY 选区，但无法自动点中键，"
+                                   "请在目标框内手动按中键粘贴",
+                    })
+                if enter_after:
+                    time.sleep(0.06)
+                    injector.enter()
+                return self._json(200, {"ok": True})
+
             prev = read_clipboard()
             if not write_clipboard(text):
                 return self._json(500, {"ok": False, "error": "写剪贴板失败"})
@@ -767,8 +939,9 @@ def main():
     ap = argparse.ArgumentParser(description="手机浏览器 → 本机剪贴板粘贴工具")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--host", default="0.0.0.0", help="监听地址，默认 0.0.0.0")
-    ap.add_argument("--combo", default="ctrl-v", choices=sorted(PASTE_COMBOS),
-                    help="默认粘贴组合键，默认 ctrl-v")
+    ap.add_argument("--combo", default=MIDDLE_COMBO, choices=ALL_COMBOS,
+                    help="默认粘贴方式：primary-middle（写 PRIMARY 并点中键）/ "
+                         "ctrl-shift-v（写 Clipboard 并注入 Ctrl+Shift+V，终端用）")
     ap.add_argument("--no-restore", action="store_true", help="发送后不还原原剪贴板")
     ap.add_argument("--restore-delay", type=float, default=0.6,
                     help="发送后过多久还原原剪贴板（秒），默认 0.6")
@@ -809,8 +982,11 @@ def main():
         print("注入后端：", injector.backend())
         ok = keyboard.tap(KEY_LEFTCTRL)
         print("创建虚拟键盘并注入 Ctrl 单点：", "成功" if ok else "失败")
-        keyboard.close()
-        return 0 if ok else 1
+        # 只创建鼠标设备证实 BTN_MIDDLE 可用，不真的点击
+        mouse_ok = injector.mouse._ensure()
+        print("创建虚拟鼠标（BTN_MIDDLE，未点击）：", "成功" if mouse_ok else "失败")
+        injector.close()
+        return 0 if ok and mouse_ok else 1
 
     token = binascii.hexlify(os.urandom(TOKEN_BYTES)).decode()
 
@@ -830,6 +1006,8 @@ def main():
     print(" 会话：Wayland=%s  X11=%s" % (has_wayland(), has_x11()))
     print(" 剪贴板工具：", [b for b, _ in clipboard_write_candidates()
                           if shutil.which(b)] or "未找到")
+    print(" PRIMARY 工具：", [b for b, _ in primary_write_candidates()
+                            if shutil.which(b)] or "未找到")
     print(" 按键注入：", injector.backend())
     print(" 默认组合键：", args.combo,
           "| 还原剪贴板：", "否" if args.no_restore else f"是（{args.restore_delay}s）")
@@ -847,7 +1025,7 @@ def main():
         print("\n已退出")
     finally:
         server.server_close()
-        keyboard.close()
+        injector.close()
 
 
 if __name__ == "__main__":
