@@ -91,6 +91,8 @@ alias fh-sf='freehand --api-base https://api.siliconflow.cn/v1 \
 --api-key-env SILICONFLOW_API_KEY --model deepseek-ai/DeepSeek-V3.2'
 alias fh-podman='SHELL=fh.podman.bash freehand'
 # -------------------------------------
+alias doubao='node ~/Doubao/cli/node_modules/@bytedance/doubao-cli/scripts/run.cjs'
+# -------------------------------------
 # alias dog='grep -v -E "(^$|^#|^!)"'
 alias dog='awk '\''/^[[:space:]]*#/ {next} /^[[:space:]]*$/ {next} 1'\'''
 # alias ps='\ps -u `id -un` -o pid,command'
