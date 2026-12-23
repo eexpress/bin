@@ -41,6 +41,7 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # 配置
@@ -691,6 +692,57 @@ def ascii_qr(payload: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 手机文件上传（保存到本机下载目录，不影响原有粘贴流程）
+# ---------------------------------------------------------------------------
+
+def download_dir() -> Path:
+    """按 XDG / user-dirs 规则找下载目录；找不到就回退到 ~/Downloads。"""
+    home = Path.home()
+    env_dir = os.environ.get("XDG_DOWNLOAD_DIR")
+    if env_dir:
+        candidate = Path(env_dir.replace("$HOME", str(home))).expanduser()
+    else:
+        config = home / ".config" / "user-dirs.dirs"
+        value = None
+        if config.exists():
+            try:
+                for line in config.read_text(errors="replace").splitlines():
+                    if line.startswith("XDG_DOWNLOAD_DIR="):
+                        value = line.split("=", 1)[1].strip().strip('"')
+                        break
+            except OSError:
+                value = None
+        if value:
+            candidate = Path(value.replace("$HOME", str(home)))
+        elif (home / "下载").exists():
+            candidate = home / "下载"
+        else:
+            candidate = home / "Downloads"
+
+    candidate.mkdir(parents=True, exist_ok=True)
+    return candidate.resolve()
+
+
+def safe_upload_filename(raw_name: str) -> str | None:
+    name = urllib.parse.unquote(raw_name or "")
+    name = Path(name).name.strip()
+    if not name or name in (".", ".."):
+        return None
+    return name
+
+
+def unique_upload_path(directory: Path, name: str) -> Path:
+    stem = Path(name).stem
+    suffix = Path(name).suffix
+    candidate = directory / name
+    index = 1
+    while candidate.exists():
+        candidate = directory / f"{stem}-{index}{suffix}"
+        index += 1
+    return candidate
+
+
+# ---------------------------------------------------------------------------
 # 页面
 # ---------------------------------------------------------------------------
 
@@ -710,7 +762,7 @@ PAGE = """<!doctype html>
   }
   h1 { font-size: 18px; margin: 0 0 16px; }
   textarea {
-    width: 100%; min-height: 160px; padding: 12px;
+    width: 100%; height: auto; min-height: auto; padding: 12px; line-height: 1.5;
     font-size: 16px; border: 1px solid #8886; border-radius: 12px;
     background: transparent; color: inherit; resize: vertical;
   }
@@ -735,13 +787,15 @@ PAGE = """<!doctype html>
     background: #3563e9; color: #fff; font-weight: 600;
   }
   button:active { opacity: .85; }
+  button:disabled { opacity: .5; }
+  progress { width: 100%; margin-top: 12px; }
   .status { margin-top: 14px; font-size: 14px; min-height: 20px; color: #4a9; }
   .status.err { color: #e5484d; }
   .status.warn { color: #d98324; }
 </style>
 </head>
 <body>
-  <textarea id="text" placeholder="在这里输入要发送的文本…" autofocus></textarea>
+  <textarea id="text" rows="2" placeholder="在这里输入要发送的文本…" autofocus></textarea>
   <div class="combos" id="combos">
     <label class="opt"><input type="radio" name="combo" value="primary-middle"><span class="pill">Primary: 鼠标中键粘贴</span><span class="desc">终端TUI交互模式，会拦截鼠标中键，此时请改用 Ctrl-Shift-V。</span></label>
     <label class="opt"><input type="radio" name="combo" value="ctrl-shift-v"><span class="pill">Clipboard: Ctrl-Shift-V</span><span class="desc">终端TUI交互模式。AI工具默认拦截鼠标。</span></label>
@@ -753,6 +807,11 @@ PAGE = """<!doctype html>
   <div class="row">
     <button id="send">粘贴到电脑</button>
   </div>
+  <div class="row">
+    <button id="upload">上传文件到电脑</button>
+  </div>
+  <input type="file" id="file-input" hidden>
+  <progress id="progress" max="100" value="0" hidden></progress>
   <div class="status" id="status"></div>
 <script>
   const TOKEN = __TOKEN__;
@@ -762,6 +821,9 @@ PAGE = """<!doctype html>
   const enterEl = document.getElementById('enter');
   const clearEl = document.getElementById('clear');
   const sendBtn = document.getElementById('send');
+  const uploadBtn = document.getElementById('upload');
+  const fileInput = document.getElementById('file-input');
+  const progress = document.getElementById('progress');
 
   const savedCombo = localStorage.getItem('pp_combo') || __COMBO__;
   comboInputs.forEach((el) => {
@@ -811,6 +873,66 @@ PAGE = """<!doctype html>
       sendBtn.disabled = false;
     }
   }
+
+  function resetUpload() {
+    uploadBtn.disabled = false;
+    fileInput.disabled = false;
+    uploadBtn.textContent = '上传文件到电脑';
+    fileInput.value = '';
+  }
+
+  function uploadFile(file) {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/upload?token=' + encodeURIComponent(TOKEN));
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+
+    uploadBtn.disabled = true;
+    fileInput.disabled = true;
+    progress.hidden = false;
+    progress.value = 0;
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        const percent = Math.round(event.loaded / event.total * 100);
+        progress.value = percent;
+        uploadBtn.textContent = '上传中 ' + percent + '%';
+      }
+    };
+
+    xhr.onload = () => {
+      let j = {};
+      try { j = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status >= 200 && xhr.status < 300 && j.ok) {
+        setStatus('已保存到下载目录：' + j.filename + ' ✓');
+        progress.hidden = true;
+        progress.value = 0;
+      } else {
+        setStatus('失败：' + (j.error || xhr.status), 'err');
+      }
+      resetUpload();
+    };
+
+    xhr.onerror = () => {
+      setStatus('网络错误，上传未完成', 'err');
+      progress.hidden = true;
+      resetUpload();
+    };
+
+    xhr.send(file);
+  }
+
+  uploadBtn.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    if (!file.size) {
+      setStatus('文件为空，请选择有效文件', 'err');
+      fileInput.value = '';
+      return;
+    }
+    setStatus('准备上传…');
+    uploadFile(file);
+  });
 
   sendBtn.addEventListener('click', send);
   textEl.addEventListener('keydown', (e) => {
@@ -867,7 +989,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._check_token():
             return self._json(403, {"ok": False, "error": "token 无效"})
-        if urllib.parse.urlparse(self.path).path != "/paste":
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/upload":
+            return self._handle_upload()
+        if path != "/paste":
             return self._json(404, {"ok": False, "error": "not found"})
 
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -929,6 +1054,36 @@ class Handler(BaseHTTPRequestHandler):
                 write_clipboard(prev)
 
         self._json(200, {"ok": True})
+
+    def _handle_upload(self):
+        name = safe_upload_filename(self.headers.get("X-Filename", ""))
+        if not name:
+            return self._json(400, {"ok": False, "error": "缺少有效文件名"})
+
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        if length <= 0:
+            return self._json(400, {"ok": False, "error": "文件为空"})
+
+        try:
+            directory = download_dir()
+            target = unique_upload_path(directory, name)
+            remaining = length
+            with open(target, "wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+            if remaining != 0:
+                target.unlink(missing_ok=True)
+                return self._json(400, {"ok": False, "error": "上传数据不完整"})
+        except OSError as exc:
+            return self._json(500, {"ok": False, "error": f"保存失败：{exc}"})
+
+        print(f"[upload] 已保存 {target.name}（{length} 字节）到 {target.parent}")
+        self._json(200, {"ok": True, "filename": target.name,
+                         "directory": str(target.parent)})
 
 
 # ---------------------------------------------------------------------------
