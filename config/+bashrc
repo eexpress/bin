@@ -79,19 +79,22 @@ alias lsblk='\lsblk -o NAME,SIZE,FSTYPE,LABEL,FSUSE%,MOUNTPOINTS'
 command -v micro >/dev/null 2>&1 && alias e='micro' || alias e='xdg-open'
 command -v bat >/dev/null 2>&1 && alias v='bat' || alias v='cat'
 command -v diff2html.py >/dev/null 2>&1 && alias dh='diff2html.py'
-command -v /usr/bin/pi >/dev/null 2>&1 && alias pii='/usr/bin/pi'
+# [2026-12-24 清理] pi 已卸载，pii 别名停用
+# command -v /usr/bin/pi >/dev/null 2>&1 && alias pii='/usr/bin/pi'
 # command -v $HOME/pi/pi >/dev/null 2>&1 && alias pii='~/pi/pi'
 #--------------------------------------
+# [2026-12-24 清理] freehand 已卸载，以下别名全部停用
 # freehand 配置使用软链接
 # alias fh-local='ln -sf ~/.freehand/ollama.json ~/.freehand/config.json && freehand'
 # alias fh-sf='ln -sf ~/.freehand/siliconflow.json ~/.freehand/config.json && freehand'
-alias fh-local='freehand --api-base http://127.0.0.1:11434/v1 --model qwen3-8b:latest'
+# alias fh-local='freehand --api-base http://127.0.0.1:11434/v1 --model qwen3-8b:latest'
 # 联网使用，需要先 ⭕ export SILICONFLOW_API_KEY="pk-ljxrhn...qznglq"
-alias fh-sf='freehand --api-base https://api.siliconflow.cn/v1 \
---api-key-env SILICONFLOW_API_KEY --model deepseek-ai/DeepSeek-V3.2'
-alias fh-podman='SHELL=fh.podman.bash freehand'
+# alias fh-sf='freehand --api-base https://api.siliconflow.cn/v1 \
+# --api-key-env SILICONFLOW_API_KEY --model deepseek-ai/DeepSeek-V3.2'
+# alias fh-podman='SHELL=fh.podman.bash freehand'
 # -------------------------------------
-alias doubao='node ~/Doubao/cli/node_modules/@bytedance/doubao-cli/scripts/run.cjs'
+# [2026-12-24] 改为 PATH 命令：~/.local/bin/doubao -> ~/Doubao/cli/.../scripts/run.cjs
+# alias doubao='node ~/Doubao/cli/node_modules/@bytedance/doubao-cli/scripts/run.cjs'
 # -------------------------------------
 # alias dog='grep -v -E "(^$|^#|^!)"'
 alias dog='awk '\''/^[[:space:]]*#/ {next} /^[[:space:]]*$/ {next} 1'\'''
