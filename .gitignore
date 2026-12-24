@@ -1,6 +1,7 @@
 config/i4p*
 x.*
 *.png
+*.mp4
 *uuid
 ogcode
 pphub
