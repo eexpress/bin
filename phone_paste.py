@@ -1,25 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-极简「手机浏览器 → 本机粘贴」工具。
+极简「手机浏览器 ↔ 本机粘贴/传文件」工具。
 
 原理：
   1. 本机启动一个 HTTP 服务，手机浏览器扫码/打开带一次性 token 的地址；
-  2. 手机输入文本，点「粘贴到电脑」；
-  3. 本机把文本送出，两种通道任选其一（手机页面上单选）：
-     - 中键粘贴（默认）：只写 PRIMARY 选区 + 注入鼠标中键，完全不碰 CLIPBOARD，
-       所以不会污染 Ctrl+V 的内容；代价是鼠标要停在目标输入框上，
-       而且终端/TUI 会拦截中键；
-     - Ctrl+Shift+V：写 CLIPBOARD + 注入 Ctrl+Shift+V，给终端/TUI 用。
-     注入优先级：内置 uinput 虚拟键盘/鼠标（纯 ctypes，无需装 wtype/ydotool，
-        GNOME Wayland 下可用；依赖 /dev/uinput 对当前用户可写）。
-        启动时先自检：可写就什么都不做；不可写就用 sudo 自动打通（加载
-        uinput 模块、写开机自加载配置和 udev 规则、触发 uevent），终端里
-        会要一次密码。修好后 SilentInput 之类用同一节点的程序也跟着恢复；
-     再退到 ydotool（需 ydotoold 常驻；wtype 依赖 Mutter 未实现的
-       zwp_virtual_keyboard 协议、xdotool 只影响 XWayland 客户端，均已剔除）；
-     全都不行时至少把文本留在剪贴板/选区，并让手机页面提示手动粘贴；
-  4. 可选：发送后自动回车、发送后还原原来的剪贴板（PRIMARY 通道不还原）。
+  2. 手机输入文本，点「粘贴到电脑」：只写 PRIMARY 选区并注入鼠标中键，
+     不触碰 CLIPBOARD，避免污染 Ctrl+V 的内容；
+  3. 内置 uinput 虚拟鼠标优先；不可用时才退到 ydotool 中键兜底；
+  4. 平行功能：手机可上传文件到本机下载目录；本机剪贴板复制 Nautilus 文件后，
+     手机网页按钮可下载这些文件；剪贴板里的普通文本也可传回手机。
 
 不依赖任何第三方 Python 包；二维码用 qrencode 在终端直接打印。
 仅监听局域网，不要暴露公网。
@@ -28,18 +18,20 @@
 import argparse
 import binascii
 import ctypes
-import fcntl
 import getpass
 import json
+import mimetypes
 import os
 import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -50,15 +42,8 @@ from pathlib import Path
 DEFAULT_PORT = 8765
 TOKEN_BYTES = 12          # 一次性访问令牌长度（十六进制）
 MAX_TEXT_CHARS = 200_000  # 单次粘贴文本上限
-MAX_RESTORE_CHARS = 1_000_000  # 超过这个长度的原剪贴板不还原（多为图片/大文件）
 
-# 剪贴板写入候选：按会话类型顺序尝试
-CLIPBOARD_WRITE_CANDIDATES = [
-    ("wl-copy", []),
-    ("xclip", ["-selection", "clipboard"]),
-    ("xsel", ["--clipboard", "--input"]),
-]
-# 剪贴板读取候选（用于备份/还原）
+# 剪贴板普通文本读取候选（仅用于判断剪贴板是否有文字）
 CLIPBOARD_READ_CANDIDATES = [
     ("wl-paste", ["--no-newline"]),
     ("xclip", ["-selection", "clipboard", "-o"]),
@@ -70,11 +55,11 @@ PRIMARY_WRITE_CANDIDATES = [
     ("xclip", ["-selection", "primary"]),
     ("xsel", ["--primary", "--input"]),
 ]
-# PRIMARY 选区读取候选（仅用于判断“是否写进去了”，不还原）
-PRIMARY_READ_CANDIDATES = [
-    ("wl-paste", ["--primary", "--no-newline"]),
-    ("xclip", ["-selection", "primary", "-o"]),
-    ("xsel", ["--primary", "--output"]),
+# 文件 URI 列表读取候选（Nautilus 复制文件时写 text/uri-list）
+URI_LIST_READ_CANDIDATES = [
+    ("wl-paste", ["-t", "text/uri-list"]),
+    ("xclip", ["-selection", "clipboard", "-t", "text/uri-list", "-o"]),
+    ("xsel", ["--clipboard", "--output", "--format", "text/uri-list"]),
 ]
 
 # ---------------------------------------------------------------------------
@@ -221,19 +206,9 @@ SYN_REPORT = 0x00
 REL_X, REL_Y = 0x00, 0x01
 
 KEY_LEFTCTRL = 29
-KEY_LEFTSHIFT = 42
-KEY_V = 47
 KEY_ENTER = 28
 
 BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
-
-# 粘贴组合键（键注入）：combo -> (需要按住的键, 最后点的键)
-PASTE_COMBOS = {
-    "ctrl-shift-v": ([KEY_LEFTCTRL, KEY_LEFTSHIFT], KEY_V),
-}
-# 中键粘贴：写 PRIMARY 选区 + 注入鼠标中键，不触碰 Clipboard
-MIDDLE_COMBO = "primary-middle"
-ALL_COMBOS = [MIDDLE_COMBO, "ctrl-shift-v"]
 
 _libc = ctypes.CDLL("libc.so.6", use_errno=True)
 _libc.ioctl.restype = ctypes.c_int
@@ -284,7 +259,7 @@ class UinputKeyboard:
                             self._name, 0), 92)
             _uioctl(fd, UI_DEV_SETUP, setup)
             _uioctl(fd, UI_SET_EVBIT, EV_KEY)
-            for code in (KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_V, KEY_ENTER):
+            for code in (KEY_LEFTCTRL, KEY_ENTER):
                 _uioctl(fd, UI_SET_KEYBIT, code)
             _uioctl(fd, UI_DEV_CREATE, None)
         except OSError:
@@ -338,27 +313,6 @@ class UinputKeyboard:
                 self.close()
                 return False
         return True
-
-    def press_combo(self, combo: str) -> bool:
-        holds, key = PASTE_COMBOS[combo]
-        with self._lock:
-            if not self._ensure():
-                return False
-            try:
-                for code in holds:
-                    self._key(code, 1)
-                    time.sleep(0.02)
-                self._key(key, 1)
-                time.sleep(0.03)
-                self._key(key, 0)
-                for code in reversed(holds):
-                    time.sleep(0.02)
-                    self._key(code, 0)
-            except OSError:
-                self.close()
-                return False
-        return True
-
 
 class UinputMouse:
     """只用来点一下中键的虚拟鼠标（键盘设备不方便混装 BTN_*）。
@@ -452,12 +406,6 @@ class UinputMouse:
 #   - xdotool 走 XTEST，只能影响 XWayland 的 X11 客户端，Wayland 应用收不到。
 # ---------------------------------------------------------------------------
 
-EXTERNAL_COMBOS = {
-    "ctrl-shift-v": [
-        ("ydotool", ["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"]),
-    ],
-}
-
 EXTERNAL_ENTER = [
     ("ydotool", ["key", "28:1", "28:0"]),
 ]
@@ -489,12 +437,6 @@ def session_env() -> list[tuple[str, str]]:
     return env
 
 
-def clipboard_write_candidates():
-    if has_wayland() and not has_x11():
-        return CLIPBOARD_WRITE_CANDIDATES[:1]
-    return CLIPBOARD_WRITE_CANDIDATES
-
-
 def clipboard_read_candidates():
     if has_wayland() and not has_x11():
         return CLIPBOARD_READ_CANDIDATES[:1]
@@ -505,12 +447,6 @@ def primary_write_candidates():
     if has_wayland() and not has_x11():
         return PRIMARY_WRITE_CANDIDATES[:1]
     return PRIMARY_WRITE_CANDIDATES
-
-
-def primary_read_candidates():
-    if has_wayland() and not has_x11():
-        return PRIMARY_READ_CANDIDATES[:1]
-    return PRIMARY_READ_CANDIDATES
 
 
 # ---------------------------------------------------------------------------
@@ -541,16 +477,6 @@ def _run_tool(bin_name, args, stdin_bytes=None, timeout=0.8, capture=False):
     return None
 
 
-def write_clipboard(text: str) -> bool:
-    data = text.encode("utf-8")
-    for bin_name, args in clipboard_write_candidates():
-        if _run_tool(bin_name, args, stdin_bytes=data) is not None:
-            print(f"[clipboard] 已写入 {len(text)} 字符 via {bin_name}")
-            return True
-    print("[clipboard] 所有剪贴板工具都失败", file=sys.stderr)
-    return False
-
-
 def read_clipboard() -> str | None:
     for bin_name, args in clipboard_read_candidates():
         out = _run_tool(bin_name, args, timeout=0.5, capture=True)
@@ -572,17 +498,6 @@ def write_primary(text: str) -> bool:
     return False
 
 
-def read_primary() -> str | None:
-    for bin_name, args in primary_read_candidates():
-        out = _run_tool(bin_name, args, timeout=0.5, capture=True)
-        if out is not None:
-            try:
-                return out.decode("utf-8", errors="replace")
-            except Exception:
-                return None
-    return None
-
-
 # ---------------------------------------------------------------------------
 # 注入器
 # ---------------------------------------------------------------------------
@@ -595,24 +510,11 @@ class Injector:
         self.mouse = mouse or UinputMouse()
 
     def backend(self) -> str:
-        if self.kb.available():
-            return "uinput（内置虚拟键盘/鼠标，无需安装）"
-        for combo in EXTERNAL_COMBOS.values():
-            for bin_name, _ in combo:
-                if shutil.which(bin_name):
-                    return f"外部工具 {bin_name}"
-        return "无（只能手动粘贴）"
-
-    def paste(self, combo: str) -> bool:
-        if self.kb.available() and self.kb.press_combo(combo):
-            print(f"[paste] 已注入 {combo} via uinput")
-            return True
-        for bin_name, args in EXTERNAL_COMBOS[combo]:
-            if _run_tool(bin_name, args, timeout=0.8) is not None:
-                print(f"[paste] 已注入 {combo} via {bin_name}")
-                return True
-        print("[paste] 粘贴快捷键注入失败", file=sys.stderr)
-        return False
+        if self.mouse.available():
+            return "uinput（内置虚拟鼠标，无需安装）"
+        if shutil.which("ydotool"):
+            return "外部工具 ydotool"
+        return "无（只能手动中键粘贴）"
 
     def enter(self) -> bool:
         if self.kb.available() and self.kb.tap(KEY_ENTER):
@@ -743,6 +645,98 @@ def unique_upload_path(directory: Path, name: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
+# 电脑剪贴板文件 → 手机下载（与上传链路平行，不影响原有粘贴）
+# ---------------------------------------------------------------------------
+
+def _resolve_share_line(line: str) -> Path | None:
+    line = urllib.parse.unquote((line or "").strip())
+    if not line or line.startswith("#"):
+        return None
+    if line.startswith(("http://", "https://", "mailto:")):
+        return None
+    if line.startswith("file://"):
+        parsed = urllib.parse.urlparse(line)
+        raw_path = urllib.parse.unquote(parsed.path)
+    else:
+        raw_path = line
+    candidate = Path(raw_path).expanduser()
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        return None
+    return resolved if resolved.exists() else None
+
+
+def _paths_from_uri_bytes(data: bytes | None) -> list[Path]:
+    if not data:
+        return []
+    paths: list[Path] = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        path = _resolve_share_line(line)
+        if path is not None:
+            paths.append(path)
+    return paths
+
+
+def _uri_list_candidates():
+    if has_wayland() and not has_x11():
+        return URI_LIST_READ_CANDIDATES[:1]
+    return URI_LIST_READ_CANDIDATES
+
+
+def clipboard_share_files() -> list[Path]:
+    """读取剪贴板里的 text/uri-list；Nautilus 复制文件时使用该格式。"""
+    paths: list[Path] = []
+    for bin_name, args in _uri_list_candidates():
+        out = _run_tool(bin_name, args, timeout=0.5, capture=True)
+        paths.extend(_paths_from_uri_bytes(out))
+        if paths:
+            break
+
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
+def clipboard_snapshot() -> tuple[list[Path], str, str]:
+    """手动获取当前剪贴板：优先识别文件 URI，其次普通文本。"""
+    files = clipboard_share_files()
+    if files:
+        return files, "", "files"
+    text = read_clipboard() or ""
+    if text.strip():
+        return [], text, "text"
+    return [], "", "empty"
+
+
+def human_size(size: int) -> str:
+    units = ("B", "KiB", "MiB", "GiB")
+    value = float(size)
+    for unit in units:
+        if value < 1024 or unit == units[-1]:
+            return f"{value:.1f} {unit}" if unit != "B" else f"{size} B"
+        value /= 1024
+
+
+def build_share_zip(paths: list[Path], zip_path: Path) -> None:
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for index, path in enumerate(paths):
+            arcname = f"{index + 1}-{path.name}"
+            if path.is_dir():
+                for root, _dirs, files in os.walk(path):
+                    for name in files:
+                        file_path = Path(root) / name
+                        rel = file_path.relative_to(path)
+                        zf.write(file_path, f"{arcname}/{rel}")
+            else:
+                zf.write(path, arcname)
+
+
+# ---------------------------------------------------------------------------
 # 页面
 # ---------------------------------------------------------------------------
 
@@ -766,20 +760,6 @@ PAGE = """<!doctype html>
     font-size: 16px; border: 1px solid #8886; border-radius: 12px;
     background: transparent; color: inherit; resize: vertical;
   }
-  .combos { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
-  .combos .opt {
-    display: block; padding: 10px 12px; border: 1px solid #8886;
-    border-radius: 14px; cursor: pointer; user-select: none;
-  }
-  .combos .opt input { position: absolute; opacity: 0; width: 0; height: 0; }
-  .combos .pill { display: block; font-size: 14px; font-weight: 600; line-height: 1.3; }
-  .combos .desc {
-    display: block; margin-top: 4px; font-size: 12.5px;
-    line-height: 1.45; color: #888a; font-weight: 400;
-  }
-  .combos .opt:has(input:checked) { border-color: #3563e9; background: #3563e914; }
-  .combos .opt:has(input:checked) .pill { color: #3563e9; }
-  .combos .opt input:focus-visible ~ .pill { outline: 2px solid #3563e9; outline-offset: 2px; }
   .row { display: flex; gap: 12px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
   label { font-size: 14px; display: flex; gap: 8px; align-items: center; }
   button {
@@ -787,7 +767,9 @@ PAGE = """<!doctype html>
     background: #3563e9; color: #fff; font-weight: 600;
   }
   button:active { opacity: .85; }
-  button:disabled { opacity: .5; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .watch-divider { margin-top: 16px; border-top: 1px solid #8886; }
+  .watch-note { margin: 10px 0; text-align: center; font-size: 13px; color: #888a; }
   progress { width: 100%; margin-top: 12px; }
   .status { margin-top: 14px; font-size: 14px; min-height: 20px; color: #4a9; }
   .status.err { color: #e5484d; }
@@ -795,11 +777,7 @@ PAGE = """<!doctype html>
 </style>
 </head>
 <body>
-  <textarea id="text" rows="2" placeholder="在这里输入要发送的文本…" autofocus></textarea>
-  <div class="combos" id="combos">
-    <label class="opt"><input type="radio" name="combo" value="primary-middle"><span class="pill">Primary: 鼠标中键粘贴</span><span class="desc">终端TUI交互模式，会拦截鼠标中键，此时请改用 Ctrl-Shift-V。</span></label>
-    <label class="opt"><input type="radio" name="combo" value="ctrl-shift-v"><span class="pill">Clipboard: Ctrl-Shift-V</span><span class="desc">终端TUI交互模式。AI工具默认拦截鼠标。</span></label>
-  </div>
+  <textarea id="text" rows="6" placeholder="在这里输入要发送的文本……&#10;使用 primary 鼠标中键粘贴文本模式，避免污染 clipboard 剪贴板。AI 的 TUI 界面拦截鼠标，此时需先在电脑按下 shift 键，再点发送按钮。" autofocus></textarea>
   <div class="row">
     <label><input type="checkbox" id="enter"> 发送后回车</label>
     <label><input type="checkbox" id="clear" checked> 发送后清空</label>
@@ -810,6 +788,11 @@ PAGE = """<!doctype html>
   <div class="row">
     <button id="upload">上传文件到电脑</button>
   </div>
+  <div class="watch-divider"></div>
+  <div class="watch-note">获取对面的 clipboard 剪贴板内容，根据内容下载文件或者复制文本。</div>
+  <div class="row">
+    <button id="download">获取对面的剪贴板</button>
+  </div>
   <input type="file" id="file-input" hidden>
   <progress id="progress" max="100" value="0" hidden></progress>
   <div class="status" id="status"></div>
@@ -817,28 +800,13 @@ PAGE = """<!doctype html>
   const TOKEN = __TOKEN__;
   const statusEl = document.getElementById('status');
   const textEl = document.getElementById('text');
-  const comboInputs = document.querySelectorAll('input[name="combo"]');
   const enterEl = document.getElementById('enter');
   const clearEl = document.getElementById('clear');
   const sendBtn = document.getElementById('send');
   const uploadBtn = document.getElementById('upload');
+  const downloadBtn = document.getElementById('download');
   const fileInput = document.getElementById('file-input');
   const progress = document.getElementById('progress');
-
-  const savedCombo = localStorage.getItem('pp_combo') || __COMBO__;
-  comboInputs.forEach((el) => {
-    if (el.value === savedCombo) el.checked = true;
-    el.addEventListener('change', () => localStorage.setItem('pp_combo', el.value));
-  });
-  if (!document.querySelector('input[name="combo"]:checked') && comboInputs.length) {
-    const def = [...comboInputs].find((el) => el.value === __COMBO__) || comboInputs[0];
-    def.checked = true;
-  }
-
-  function currentCombo() {
-    const el = document.querySelector('input[name="combo"]:checked');
-    return el ? el.value : __COMBO__;
-  }
 
   function setStatus(msg, cls) {
     statusEl.textContent = msg;
@@ -854,7 +822,7 @@ PAGE = """<!doctype html>
       const r = await fetch('/paste?token=' + encodeURIComponent(TOKEN), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text, enter: enterEl.checked, combo: currentCombo() }),
+        body: JSON.stringify({ text: text, enter: enterEl.checked }),
       });
       const j = await r.json();
       if (j.ok && j.warning) {
@@ -934,6 +902,44 @@ PAGE = """<!doctype html>
     uploadFile(file);
   });
 
+  async function fetchClipboard() {
+    const oldText = downloadBtn.textContent;
+    downloadBtn.disabled = true;
+    downloadBtn.textContent = '获取中…';
+    try {
+      const r = await fetch('/clipboard?token=' + encodeURIComponent(TOKEN));
+      const j = await r.json();
+      if (!j.ok) {
+        setStatus('获取失败：' + (j.error || r.status), 'err');
+        return;
+      }
+      const kind = j.kind || 'empty';
+      if (kind === 'text') {
+        textEl.value = j.text || '';
+        setStatus('已粘贴到输入栏 ✓');
+        return;
+      }
+      if (kind === 'files') {
+        const ids = (j.files || []).map(file => file.id);
+        if (!ids.length) return;
+        const token = encodeURIComponent(TOKEN);
+        const url = ids.length === 1
+          ? '/dl/' + ids[0] + '?token=' + token
+          : '/dl.zip?ids=' + encodeURIComponent(ids.join(',')) + '&token=' + token;
+        location.href = url;
+        return;
+      }
+      setStatus('对面剪贴板为空', 'warn');
+    } catch (e) {
+      setStatus('网络错误：' + e, 'err');
+    } finally {
+      downloadBtn.disabled = false;
+      downloadBtn.textContent = oldText;
+    }
+  }
+
+  downloadBtn.addEventListener('click', fetchClipboard);
+
   sendBtn.addEventListener('click', send);
   textEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
@@ -944,10 +950,8 @@ PAGE = """<!doctype html>
 """
 
 
-def render_page(token: str, combo: str) -> bytes:
-    page = (PAGE
-            .replace("__TOKEN__", json.dumps(token))
-            .replace("__COMBO__", json.dumps(combo)))
+def render_page(token: str) -> bytes:
+    page = PAGE.replace("__TOKEN__", json.dumps(token))
     return page.encode()
 
 
@@ -961,11 +965,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 精简日志
         sys.stderr.write("[%s] %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, code, body=b"", ctype="text/plain; charset=utf-8"):
+    def _send(self, code, body=b"", ctype="text/plain; charset=utf-8",
+              extra_headers: dict[str, str] | None = None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -981,9 +989,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._check_token():
             return self._json(403, {"ok": False, "error": "token 无效"})
-        if urllib.parse.urlparse(self.path).path in ("/", "/index.html"):
-            page = render_page(self.server.access_token, self.server.combo)
+        parsed = urllib.parse.urlparse(self.path)
+        segments = [segment for segment in parsed.path.split("/") if segment]
+
+        if not segments or segments[0] in ("index.html",):
+            page = render_page(self.server.access_token)
             return self._send(200, page, "text/html; charset=utf-8")
+        if segments[0] == "clipboard" and len(segments) == 1:
+            return self._clipboard_snapshot()
+        if segments[0] == "dl" and len(segments) == 2:
+            return self._serve_share_file(segments[1])
+        if segments[0] == "dl.zip" and len(segments) == 1:
+            return self._serve_share_zip()
         self._json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
@@ -1004,9 +1021,6 @@ class Handler(BaseHTTPRequestHandler):
 
         text = str(payload.get("text", ""))
         enter_after = bool(payload.get("enter", False))
-        combo = str(payload.get("combo") or self.server.combo)
-        if combo not in ALL_COMBOS:
-            combo = self.server.combo if self.server.combo in ALL_COMBOS else MIDDLE_COMBO
         if not text:
             return self._json(400, {"ok": False, "error": "文本为空"})
         if len(text) > MAX_TEXT_CHARS:
@@ -1015,45 +1029,125 @@ class Handler(BaseHTTPRequestHandler):
 
         injector = self.server.injector
         with PASTE_LOCK:
-            if combo == MIDDLE_COMBO:
-                # PRIMARY 通道：只写选区，不碰 Clipboard，也不做还原
-                if not write_primary(text):
-                    return self._json(500, {"ok": False,
-                                            "error": "写 PRIMARY 选区失败"})
-                time.sleep(0.15)  # 等选区所有者就位
-                if not injector.middle_click():
-                    return self._json(200, {
-                        "ok": True,
-                        "warning": "文本已写入 PRIMARY 选区，但无法自动点中键，"
-                                   "请在目标框内手动按中键粘贴",
-                    })
-                if enter_after:
-                    time.sleep(0.06)
-                    injector.enter()
-                return self._json(200, {"ok": True})
-
-            prev = read_clipboard()
-            if not write_clipboard(text):
-                return self._json(500, {"ok": False, "error": "写剪贴板失败"})
-
-            time.sleep(0.12)  # 等剪贴板落地
-            if not injector.paste(combo):
+            # PRIMARY 通道：只写选区，不碰 Clipboard，也不做还原
+            if not write_primary(text):
+                return self._json(500, {"ok": False,
+                                        "error": "写 PRIMARY 选区失败"})
+            time.sleep(0.15)  # 等选区所有者就位
+            if not injector.middle_click():
                 return self._json(200, {
                     "ok": True,
-                    "warning": "文本已复制到电脑剪贴板，但无法自动粘贴，请手动按粘贴键",
+                    "warning": "文本已写入 PRIMARY 选区，但无法自动点中键，"
+                               "请在目标框内手动按中键粘贴",
                 })
-
             if enter_after:
                 time.sleep(0.06)
                 injector.enter()
 
-            # 还原原剪贴板
-            if self.server.restore and prev and len(prev) <= MAX_RESTORE_CHARS \
-                    and "\x00" not in prev:
-                time.sleep(self.server.restore_delay)
-                write_clipboard(prev)
-
         self._json(200, {"ok": True})
+
+    def _current_files(self) -> list[Path]:
+        return clipboard_snapshot()[0]
+
+    def _clipboard_snapshot(self):
+        files, text, kind = clipboard_snapshot()
+        payload: list[dict] = []
+        for index, path in enumerate(files):
+            try:
+                size = path.stat().st_size
+                size_text = human_size(size)
+            except OSError:
+                size = None
+                size_text = "未知"
+            payload.append({
+                "id": index,
+                "name": path.name,
+                "size": size,
+                "size_text": size_text,
+                "dir": path.is_dir(),
+            })
+        self._json(200, {
+            "ok": True,
+            "kind": kind,
+            "files": payload,
+            "count": len(payload),
+            "text": text,
+        })
+
+    def _selected_share_paths(self) -> list[Path] | tuple[int, dict]:
+        files = self._current_files()
+        parsed = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        ids_token = query.get("ids", [""])[0]
+
+        if not ids_token:
+            return files
+
+        selected: list[Path] = []
+        for token in ids_token.split(","):
+            if not token.isdigit():
+                return 400, {"ok": False, "error": "无效的文件编号"}
+            index = int(token)
+            if not 0 <= index < len(files):
+                return 404, {"ok": False, "error": "文件编号不存在"}
+            selected.append(files[index])
+        return selected
+
+    def _serve_share_file(self, index_text: str):
+        files = self._current_files()
+        if not index_text.isdigit():
+            return self._json(400, {"ok": False, "error": "无效的文件编号"})
+        index = int(index_text)
+        if not 0 <= index < len(files):
+            return self._json(404, {"ok": False, "error": "文件编号不存在"})
+        path = files[index]
+        if not path.exists():
+            return self._json(404, {"ok": False, "error": "文件已不存在"})
+        if path.is_dir():
+            return self._json(400, {"ok": False, "error": "目录请使用 ZIP 打包下载"})
+
+        ctype, _encoding = mimetypes.guess_type(path.name)
+        ctype = ctype or "application/octet-stream"
+        quoted_name = urllib.parse.quote(path.name, safe="")
+        headers = {
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quoted_name}",
+        }
+        try:
+            size = path.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Disposition", headers["Content-Disposition"])
+            self.end_headers()
+            with open(path, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except OSError as exc:
+            return self._json(500, {"ok": False, "error": f"读取失败：{exc}"})
+
+    def _serve_share_zip(self):
+        selected = self._selected_share_paths()
+        if isinstance(selected, tuple):
+            return self._json(selected[0], selected[1])
+        if not selected:
+            return self._json(404, {"ok": False, "error": "没有可下载的文件"})
+
+        with tempfile.TemporaryDirectory(prefix="phone-share-") as tmp:
+            zip_path = Path(tmp) / "files.zip"
+            try:
+                build_share_zip(selected, zip_path)
+                body = zip_path.read_bytes()
+            except OSError as exc:
+                return self._json(500, {"ok": False, "error": f"打包失败：{exc}"})
+            quoted_name = urllib.parse.quote("files.zip", safe="")
+            headers = {
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quoted_name}",
+            }
+            self._send(200, body, "application/zip", headers)
 
     def _handle_upload(self):
         name = safe_upload_filename(self.headers.get("X-Filename", ""))
@@ -1094,12 +1188,6 @@ def main():
     ap = argparse.ArgumentParser(description="手机浏览器 → 本机剪贴板粘贴工具")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--host", default="0.0.0.0", help="监听地址，默认 0.0.0.0")
-    ap.add_argument("--combo", default=MIDDLE_COMBO, choices=ALL_COMBOS,
-                    help="默认粘贴方式：primary-middle（写 PRIMARY 并点中键）/ "
-                         "ctrl-shift-v（写 Clipboard 并注入 Ctrl+Shift+V，终端用）")
-    ap.add_argument("--no-restore", action="store_true", help="发送后不还原原剪贴板")
-    ap.add_argument("--restore-delay", type=float, default=0.6,
-                    help="发送后过多久还原原剪贴板（秒），默认 0.6")
     ap.add_argument("--selftest", action="store_true",
                     help="自检：创建虚拟键盘并只点一下 Ctrl（不会输入任何内容）")
     ap.add_argument("--no-fix", action="store_true",
@@ -1148,9 +1236,6 @@ def main():
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.daemon_threads = True
     server.access_token = token
-    server.restore = not args.no_restore
-    server.restore_delay = args.restore_delay
-    server.combo = args.combo
     server.injector = injector
 
     ip = lan_address() or "127.0.0.1"
@@ -1159,13 +1244,11 @@ def main():
     print("=" * 56)
     print(" 手机粘贴服务已启动")
     print(" 会话：Wayland=%s  X11=%s" % (has_wayland(), has_x11()))
-    print(" 剪贴板工具：", [b for b, _ in clipboard_write_candidates()
-                          if shutil.which(b)] or "未找到")
     print(" PRIMARY 工具：", [b for b, _ in primary_write_candidates()
                             if shutil.which(b)] or "未找到")
+    print(" 剪贴板文字工具：", [b for b, _ in clipboard_read_candidates()
+                            if shutil.which(b)] or "未找到")
     print(" 按键注入：", injector.backend())
-    print(" 默认组合键：", args.combo,
-          "| 还原剪贴板：", "否" if args.no_restore else f"是（{args.restore_delay}s）")
     print("-" * 56)
     print(" 手机浏览器打开：")
     print(" ", url)
