@@ -93,8 +93,8 @@ command -v diff2html.py >/dev/null 2>&1 && alias dh='diff2html.py'
 # --api-key-env SILICONFLOW_API_KEY --model deepseek-ai/DeepSeek-V3.2'
 # alias fh-podman='SHELL=fh.podman.bash freehand'
 # -------------------------------------
-# [2026-12-24] 改为 PATH 命令：~/.local/bin/doubao -> ~/Doubao/cli/.../scripts/run.cjs
-# alias doubao='node ~/Doubao/cli/node_modules/@bytedance/doubao-cli/scripts/run.cjs'
+# [2026-12-24] doubao 改为 npm 全局安装（prefix=~/.local），命令由 npm 生成，无需 alias
+# doubao -> ~/.local/bin/doubao -> ~/.local/lib/node_modules/@bytedance/doubao-cli/scripts/run.cjs
 # -------------------------------------
 # alias dog='grep -v -E "(^$|^#|^!)"'
 alias dog='awk '\''/^[[:space:]]*#/ {next} /^[[:space:]]*$/ {next} 1'\'''
