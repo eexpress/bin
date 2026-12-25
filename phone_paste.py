@@ -1165,7 +1165,6 @@ class Handler(BaseHTTPRequestHandler):
                     if not chunk:
                         break
                     self.wfile.write(chunk)
-            notify_desktop("手机下载完成", f"{path.name}（{human_size(size)}）")
         except OSError as exc:
             return self._json(500, {"ok": False, "error": f"读取失败：{exc}"})
 
@@ -1188,8 +1187,6 @@ class Handler(BaseHTTPRequestHandler):
                 "Content-Disposition": f"attachment; filename*=UTF-8''{quoted_name}",
             }
             self._send(200, body, "application/zip", headers)
-            notify_desktop("手机下载完成",
-                           f"{len(selected)} 个文件打包为 files.zip（{human_size(len(body))}）")
 
     def _handle_upload(self):
         name = safe_upload_filename(self.headers.get("X-Filename", ""))
