@@ -477,6 +477,11 @@ def _run_tool(bin_name, args, stdin_bytes=None, timeout=0.8, capture=False):
     return None
 
 
+def notify_desktop(title: str, message: str) -> None:
+    """发送桌面通知（notify-send），失败不影响文件传输。"""
+    _run_tool("notify-send", ["-a", "phone-paste", title, message], timeout=2.0)
+
+
 def read_clipboard() -> str | None:
     for bin_name, args in clipboard_read_candidates():
         out = _run_tool(bin_name, args, timeout=0.5, capture=True)
@@ -1160,6 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+            notify_desktop("手机下载完成", f"{path.name}（{human_size(size)}）")
         except OSError as exc:
             return self._json(500, {"ok": False, "error": f"读取失败：{exc}"})
 
@@ -1182,6 +1188,8 @@ class Handler(BaseHTTPRequestHandler):
                 "Content-Disposition": f"attachment; filename*=UTF-8''{quoted_name}",
             }
             self._send(200, body, "application/zip", headers)
+            notify_desktop("手机下载完成",
+                           f"{len(selected)} 个文件打包为 files.zip（{human_size(len(body))}）")
 
     def _handle_upload(self):
         name = safe_upload_filename(self.headers.get("X-Filename", ""))
@@ -1210,6 +1218,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(500, {"ok": False, "error": f"保存失败：{exc}"})
 
         print(f"[upload] 已保存 {target.name}（{length} 字节）到 {target.parent}")
+        notify_desktop("手机文件已上传",
+                       f"{target.name}（{human_size(length)}）\n保存到 {target.parent}")
         self._json(200, {"ok": True, "filename": target.name,
                          "directory": str(target.parent)})
 
