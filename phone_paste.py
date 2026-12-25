@@ -8,7 +8,7 @@
   2. 手机输入文本，点「粘贴到电脑」：只写 PRIMARY 选区并注入鼠标中键，
      不触碰 CLIPBOARD，避免污染 Ctrl+V 的内容；
   3. 内置 uinput 虚拟鼠标优先；不可用时才退到 ydotool 中键兜底；
-  4. 平行功能：手机可上传文件到本机下载目录；本机剪贴板复制 Nautilus 文件后，
+  4. 平行功能：手机可多选文件上传到本机下载目录；本机剪贴板复制 Nautilus 文件后，
      手机网页按钮可下载这些文件；剪贴板里的普通文本也可传回手机。
 
 不依赖任何第三方 Python 包；二维码用 qrencode 在终端直接打印。
@@ -793,7 +793,7 @@ PAGE = """<!doctype html>
   <div class="row">
     <button id="download">获取对面的剪贴板</button>
   </div>
-  <input type="file" id="file-input" hidden>
+  <input type="file" id="file-input" multiple hidden>
   <progress id="progress" max="100" value="0" hidden></progress>
   <div class="status" id="status"></div>
 <script>
@@ -849,57 +849,91 @@ PAGE = """<!doctype html>
     fileInput.value = '';
   }
 
-  function uploadFile(file) {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/upload?token=' + encodeURIComponent(TOKEN));
-    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+  function uploadOne(file, onProgress) {
+    return new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/upload?token=' + encodeURIComponent(TOKEN));
+      xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
 
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(event.loaded);
+      };
+
+      xhr.onload = () => {
+        let j = {};
+        try { j = JSON.parse(xhr.responseText); } catch (e) {}
+        if (xhr.status >= 200 && xhr.status < 300 && j.ok) {
+          resolve({ ok: true, filename: j.filename });
+        } else {
+          resolve({ ok: false, error: j.error || String(xhr.status) });
+        }
+      };
+
+      xhr.onerror = () => resolve({ ok: false, error: '网络错误' });
+      xhr.send(file);
+    });
+  }
+
+  async function uploadFiles(files) {
     uploadBtn.disabled = true;
     fileInput.disabled = true;
     progress.hidden = false;
     progress.value = 0;
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) {
-        const percent = Math.round(event.loaded / event.total * 100);
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    let completedBytes = 0;
+    const saved = [];
+    const failed = [];
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      setStatus('正在上传第 ' + (i + 1) + '/' + files.length + ' 个：' + file.name);
+      const result = await uploadOne(file, (loaded) => {
+        const percent = totalBytes > 0
+          ? Math.round((completedBytes + loaded) / totalBytes * 100)
+          : Math.round((i + 1) / files.length * 100);
         progress.value = percent;
-        uploadBtn.textContent = '上传中 ' + percent + '%';
-      }
-    };
-
-    xhr.onload = () => {
-      let j = {};
-      try { j = JSON.parse(xhr.responseText); } catch (e) {}
-      if (xhr.status >= 200 && xhr.status < 300 && j.ok) {
-        setStatus('已保存到下载目录：' + j.filename + ' ✓');
-        progress.hidden = true;
-        progress.value = 0;
+        uploadBtn.textContent = '上传中 ' + (i + 1) + '/' + files.length + '（' + percent + '%）';
+      });
+      completedBytes += file.size;
+      progress.value = totalBytes > 0
+        ? Math.round(completedBytes / totalBytes * 100)
+        : Math.round((i + 1) / files.length * 100);
+      if (result.ok) {
+        saved.push(result.filename);
       } else {
-        setStatus('失败：' + (j.error || xhr.status), 'err');
+        failed.push(file.name + '（' + result.error + '）');
       }
-      resetUpload();
-    };
+    }
 
-    xhr.onerror = () => {
-      setStatus('网络错误，上传未完成', 'err');
-      progress.hidden = true;
-      resetUpload();
-    };
+    progress.hidden = true;
+    progress.value = 0;
+    resetUpload();
 
-    xhr.send(file);
+    if (!failed.length) {
+      const detail = saved.length <= 3 ? '：' + saved.join('、') : '';
+      setStatus('已上传 ' + saved.length + ' 个文件到下载目录' + detail + ' ✓');
+    } else {
+      setStatus('成功 ' + saved.length + ' 个，失败 ' + failed.length + ' 个：' + failed.join('；'), 'err');
+    }
   }
 
   uploadBtn.addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => {
-    const file = fileInput.files && fileInput.files[0];
-    if (!file) return;
-    if (!file.size) {
-      setStatus('文件为空，请选择有效文件', 'err');
+    const files = Array.from(fileInput.files || []);
+    if (!files.length) return;
+    const valid = files.filter(file => file.size > 0);
+    const emptyCount = files.length - valid.length;
+    if (!valid.length) {
+      setStatus('所选文件均为空文件，未上传', 'err');
       fileInput.value = '';
       return;
     }
-    setStatus('准备上传…');
-    uploadFile(file);
+    uploadFiles(valid).then(() => {
+      if (emptyCount) {
+        setStatus(statusEl.textContent + '；另有 ' + emptyCount + ' 个空文件已跳过', 'warn');
+      }
+    });
   });
 
   async function fetchClipboard() {
