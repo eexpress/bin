@@ -32,6 +32,7 @@
 - phone-kit：手机 WebRTC 共享摄像头、麦克风、触摸板、耳机。
 - gs-speed：屏幕查看网络速度的扩展。
 - gs-run/gs-open：终端选择文件目录，自动打开的扩展。
+- gs-clik：带扩散光晕的鼠标点击效果。
 
 ## 系统的源
 > dnf 使用中科大的源，flathub 使用上海交大的源。信息都在 switch-mirrors.bash。

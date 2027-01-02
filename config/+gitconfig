@@ -56,3 +56,9 @@
 ;     如果取消设置，中文文件名变成\350\256这种
 	quotepath = false
 ; ----------------------------------------------
+[credential "https://github.com"]
+	helper = 
+	helper = !/usr/bin/gh auth git-credential
+[credential "https://gist.github.com"]
+	helper = 
+	helper = !/usr/bin/gh auth git-credential
