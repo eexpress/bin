@@ -8,7 +8,7 @@
   </metadata>
 
   <color name="bg_dim"   value="#232a2e"/>
-  <color name="bg"       value="#2d353b"/>
+  <color name="bg"       value="#282828"/>
   <color name="bg1"      value="#343f44"/>
   <color name="bg2"      value="#3d484d"/>
   <color name="bg3"      value="#475258"/>
